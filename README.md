@@ -180,7 +180,7 @@ Until 1.0, a change to a default ships in a new minor version, never in a patch 
 
 ### Reporting a vulnerability
 
-See [SECURITY.md](SECURITY.md). Please do not open a public issue for a security problem.
+See our [security policy](https://github.com/Infisical/.github/blob/main/SECURITY.md). Please do not open a public issue for a security problem.
 
 ## Debugging the Server
 
