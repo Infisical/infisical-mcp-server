@@ -152,6 +152,7 @@ const startApi = async (respond) => {
         body: raw ? JSON.parse(raw) : undefined,
         authorization: req.headers.authorization,
         userAgent: req.headers["user-agent"],
+        headers: req.headers,
       };
       requests.push(request);
 
@@ -293,6 +294,39 @@ describe("configuration", () => {
 
     assert.equal(parse({}).INFISICAL_ENABLED_TOOLS.length, 11);
     assert.equal(parse(ALL_TOOLS).INFISICAL_ENABLED_TOOLS.length, 11);
+  });
+
+  test("reads custom headers the way the CLI does", () => {
+    for (const [value, expected] of [
+      [undefined, {}],
+      [" ", {}],
+      ["X-Id=abc X-Secret=a=b==", { "X-Id": "abc", "X-Secret": "a=b==" }],
+      ["  X-One=1\n\tX-Two=2 ", { "X-One": "1", "X-Two": "2" }],
+      [`X-One="a b" X-Two='c "d"'`, { "X-One": "a b", "X-Two": 'c "d"' }],
+      // a backslash before a quote stays, and an unclosed quote runs to the end
+      [String.raw`X-One="a \" b" X-Two="c d`, { "X-One": String.raw`a \" b`, "X-Two": "c d" }],
+      ["X-One= 1 X-Two=", { "X-One": "1", "X-Two": "" }],
+      // the CLI drops these, whatever their case
+      ["user-agent=curl Accept=text/html =1 X-One=1", { "X-One": "1" }],
+    ]) {
+      assert.deepEqual(parse({ INFISICAL_CUSTOM_HEADERS: value }).INFISICAL_CUSTOM_HEADERS, expected, value);
+    }
+  });
+
+  test("refuses a custom header without a value, and does not repeat it", () => {
+    for (const [value, entry] of [
+      ["X-Auth-Key = hunter2", 1],
+      ["X-Auth=hunter2 stray-word", 2],
+      ["X-One=1 Authorization=Bearer hunter2", 3],
+    ]) {
+      assert.throws(
+        () => parse({ INFISICAL_CUSTOM_HEADERS: value }),
+        (err) =>
+          err.message.includes(`INFISICAL_CUSTOM_HEADERS is invalid: entry ${entry} `) &&
+          !/hunter2|stray-word|X-Auth|Bearer/.test(err.message),
+        value,
+      );
+    }
   });
 
   for (const [description, env, message] of [
@@ -1333,6 +1367,49 @@ describe("authentication", () => {
     await call("list-secrets", SECRET_LOCATION);
 
     assert.deepEqual(api.requests.map((request) => request.userAgent), [userAgent, userAgent]);
+  });
+
+  test("sends the custom headers on every request, the login included", async (t) => {
+    const { call, api } = await setup(t, {
+      env: {
+        INFISICAL_CUSTOM_HEADERS: "CF-Access-Client-Id=id CF-Access-Client-Secret='a secret' authorization=proxy",
+      },
+    });
+
+    await call("list-secrets", SECRET_LOCATION);
+
+    const [login, list] = api.requests;
+    assert.equal(login.path, LOGIN_PATH);
+    for (const { headers } of [login, list]) {
+      assert.equal(headers["cf-access-client-id"], "id");
+      assert.equal(headers["cf-access-client-secret"], "a secret");
+    }
+    // the access token still wins
+    assert.match(list.authorization, /^Bearer /);
+  });
+
+  test("does not send the custom headers to another host on a redirect", async (t) => {
+    const other = await startApi();
+    t.after(() => other.close());
+    const api = http.createServer((req, res) => {
+      res.writeHead(302, { location: `${other.url}${req.url}` });
+      res.end();
+    });
+    await new Promise((resolve) => api.listen(0, "127.0.0.1", resolve));
+    t.after(() => api.close());
+
+    const { call } = await setup(t, {
+      env: {
+        INFISICAL_HOST_URL: `http://localhost:${api.address().port}`,
+        INFISICAL_AUTH_METHOD: "access-token",
+        INFISICAL_TOKEN: "token",
+        INFISICAL_CUSTOM_HEADERS: "CF-Access-Client-Secret=secret",
+      },
+    });
+    await call("list-projects", {});
+
+    assert.equal(other.requests.length, 1);
+    assert.equal(other.requests[0].headers["cf-access-client-secret"], undefined);
   });
 
   test("uses a configured access token without logging in", async (t) => {

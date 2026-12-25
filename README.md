@@ -13,6 +13,7 @@ In order to use the MCP server, you must first set the environment variables req
 - `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`: The Machine Identity universal auth client secret. Required when `INFISICAL_AUTH_METHOD` is `universal-auth`.
 - `INFISICAL_TOKEN`: An access token for authentication. This can be both a personal access token or a machine identity access token. Required when `INFISICAL_AUTH_METHOD` is `access-token`.
 - `INFISICAL_HOST_URL`: **Optionally** set a custom host URL. This is useful if you're self-hosting Infisical or you're on dedicated infrastructure. Defaults to `https://app.infisical.com`.
+- `INFISICAL_CUSTOM_HEADERS`: **Optionally** send extra headers with every request, for an Infisical behind Cloudflare Access or another proxy that needs its own. The format is the [CLI's](https://infisical.com/docs/cli/faq#how-do-i-use-custom-headers-with-the-infisical-cli): `Name1=value1 Name2=value2`, with quotes around a value that has spaces.
 
 By default every tool is exposed and secret values are returned, as in earlier versions. [Limiting what the server exposes](#limiting-what-the-server-exposes) explains how to restrict both, which we recommend, and [Audit log](#audit-log) covers what the server records.
 
