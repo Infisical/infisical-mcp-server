@@ -1400,7 +1400,7 @@ describe("authentication", () => {
 
     const { call } = await setup(t, {
       env: {
-        INFISICAL_HOST_URL: `http://127.0.0.1:${api.address().port}`,
+        INFISICAL_HOST_URL: `http://localhost:${api.address().port}`,
         INFISICAL_AUTH_METHOD: "access-token",
         INFISICAL_TOKEN: "token",
         INFISICAL_CUSTOM_HEADERS: "CF-Access-Client-Secret=secret",
