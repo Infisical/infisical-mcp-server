@@ -80,6 +80,45 @@ const stringBoolean = (defaultValue: boolean) =>
       return z.NEVER;
     });
 
+// one name=value entry, read as the Infisical CLI reads it: a value with
+// spaces is quoted, a backslash before a quote stays in the value, and an
+// unclosed quote runs to the end
+const CUSTOM_HEADER =
+  /\s*([^\s=]*)=\s*(?:"((?:\\"|[^"])*)"?|'((?:\\'|[^'])*)'?|(\S*))/gy;
+
+// the CLI does not let these be replaced either
+const RESERVED_HEADERS = ["user-agent", "accept"];
+
+const customHeaders = z
+  .string()
+  .default("")
+  .transform((val, ctx) => {
+    const headers: Record<string, string> = {};
+    let entries = 0;
+    let end = 0;
+
+    for (const match of val.matchAll(CUSTOM_HEADER)) {
+      const [entry, name, doubleQuoted, singleQuoted, unquoted] = match;
+      entries++;
+      end = match.index + entry.length;
+      if (name && !RESERVED_HEADERS.includes(name.toLowerCase())) {
+        headers[name] = doubleQuoted ?? singleQuoted ?? unquoted;
+      }
+    }
+
+    // the text here can be part of a credential, such as the token in an
+    // unquoted "Authorization=Bearer token", so the message leaves it out
+    if (val.slice(end).trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `INFISICAL_CUSTOM_HEADERS is invalid: entry ${entries + 1} is not a name=value pair. Expected "name1=value1 name2=value2", with quotes around a value that has spaces.`,
+      });
+      return z.NEVER;
+    }
+
+    return headers;
+  });
+
 const packageJson = JSON.parse(
   fs.readFileSync(path.join(__dirname, "../package.json"), "utf-8"),
 ) as { version: string };
@@ -163,6 +202,7 @@ export const getEnvironmentVariables = (
 
           return requested as AvailableTools[];
         }),
+      INFISICAL_CUSTOM_HEADERS: customHeaders,
       INFISICAL_MASK_SECRET_VALUES: stringBoolean(false),
       INFISICAL_AUDIT_LOG: stringBoolean(true),
     })
@@ -1238,7 +1278,11 @@ export const createServer = (
           data,
           signal: isRead ? signal : undefined,
           timeout: requestTimeoutMs,
+          // they are meant for the proxy in front of Infisical, so a redirect
+          // to another host does not carry them
+          sensitiveHeaders: Object.keys(env.INFISICAL_CUSTOM_HEADERS),
           headers: {
+            ...env.INFISICAL_CUSTOM_HEADERS,
             "User-Agent": USER_AGENT,
             ...(!withoutToken && { Authorization: `Bearer ${accessToken}` }),
           },
