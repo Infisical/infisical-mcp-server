@@ -136,6 +136,8 @@ const defaultResponse = ({ method, path, query, body }) => {
 
 // returned by `respond` to leave a request unanswered
 const HANG = Symbol("hang");
+// returned by `respond` to start an answer and never finish it, a byte at a time
+const TRICKLE = Symbol("trickle");
 
 // `respond` can answer a request itself, or return undefined to fall through
 const startApi = async (respond) => {
@@ -163,6 +165,16 @@ const startApi = async (respond) => {
       };
 
       const response = respond?.(request) ?? defaultResponse(request);
+      if (response === TRICKLE) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write("{");
+        const timer = setInterval(() => res.write(" "), 10);
+        res.on("close", () => {
+          clearInterval(timer);
+          request.closed = true;
+        });
+        return;
+      }
       if (response === HANG) {
         // a test can still answer it later, unless the client hangs up first
         request.respond = send;
@@ -946,6 +958,22 @@ describe("requests to Infisical", () => {
     await waitFor(() => secretRequests()[0].closed);
   });
 
+  test("gives up on a read whose answer never finishes", async (t) => {
+    const { callError, secretRequests } = await setup(t, {
+      options: { ...FAST, responseDeadlineMs: 200 },
+      respond: (request) => (isListRequest(request) ? TRICKLE : undefined),
+    });
+
+    // each byte arrives well inside the 50ms timeout, so only the deadline ends it
+    assert.match(
+      await callError("list-secrets", SECRET_LOCATION),
+      /did not finish responding within 0.2s/,
+    );
+    // an answer that started and stalled is not asked for again
+    assert.equal(secretRequests().length, 1);
+    await waitFor(() => secretRequests()[0].closed);
+  });
+
   const NEW_SECRET = { ...SECRET_LOCATION, secretName: "NEW_KEY", secretValue: SECRET_VALUE };
   // the login is a POST too, so match the secret route
   const isSecretWrite = ({ method, path }) =>
@@ -976,6 +1004,20 @@ describe("requests to Infisical", () => {
       /timeout of 50ms exceeded/,
     );
     // a second POST could create the project twice, or report it as a conflict
+    assert.equal(secretRequests().length, 1);
+  });
+
+  test("gives up on a write whose answer never finishes", async (t) => {
+    const { callError, secretRequests } = await setup(t, {
+      env: ALL_TOOLS,
+      options: { ...FAST, responseDeadlineMs: 200 },
+      respond: (request) => (isSecretWrite(request) ? TRICKLE : undefined),
+    });
+
+    assert.match(
+      await callError("create-secret", NEW_SECRET),
+      /did not finish responding within 0.2s/,
+    );
     assert.equal(secretRequests().length, 1);
   });
 
@@ -1017,6 +1059,28 @@ describe("requests to Infisical", () => {
 
     await waitFor(() => logs.length === 1);
     assert.equal(logs[0].outcome, "success");
+  });
+
+  test("records the deadline when a write the client cancelled never finishes", async (t) => {
+    const { client, logs, secretRequests } = await setup(t, {
+      env: ALL_TOOLS,
+      options: { ...FAST, responseDeadlineMs: 200 },
+      respond: (request) => (isSecretWrite(request) ? TRICKLE : undefined),
+    });
+    const controller = new AbortController();
+
+    const pending = client.callTool(
+      { name: "create-secret", arguments: NEW_SECRET },
+      undefined,
+      { signal: controller.signal },
+    );
+    await waitFor(() => secretRequests().length === 1);
+    controller.abort();
+    await assert.rejects(pending);
+
+    await waitFor(() => logs.length === 1);
+    assert.equal(logs[0].outcome, "error");
+    assert.match(logs[0].error, /did not finish responding within 0.2s/);
   });
 
   // starts a call, cancels it once its first request reaches the API, and

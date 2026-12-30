@@ -236,6 +236,10 @@ const getTokenTimes = (expiresIn: number | undefined, requestedAt: number) => {
 // a 10 second timeout, and up to four retries with exponential backoff when
 // rate limited or when a read gets no response, as the SDK's client does
 const API_TIMEOUT_MS = 10 * 1000;
+// axios's timeout only fires when the connection goes quiet, so a response that
+// keeps arriving a little at a time never trips it. this bounds the whole
+// response, body included
+const API_RESPONSE_DEADLINE_MS = 30 * 1000;
 const API_MAX_RETRIES = 4;
 const API_RETRY_DELAY_MS = 1000;
 
@@ -1080,6 +1084,7 @@ type ServerOptions = {
   log?: (entry: LogEntry) => void;
   // the tests shorten these so timeouts and retries run quickly
   requestTimeoutMs?: number;
+  responseDeadlineMs?: number;
   retryDelayMs?: number;
 };
 
@@ -1088,6 +1093,7 @@ export const createServer = (
   {
     log = writeLog,
     requestTimeoutMs = API_TIMEOUT_MS,
+    responseDeadlineMs = API_RESPONSE_DEADLINE_MS,
     retryDelayMs = API_RETRY_DELAY_MS,
   }: ServerOptions = {},
 ) => {
@@ -1230,13 +1236,17 @@ export const createServer = (
     for (let attempt = 0; ; attempt++) {
       throwIfCancelled(signal);
 
+      // a write is not abandoned when the client cancels, but it is at the
+      // deadline, as it already is when the connection goes quiet
+      const deadline = AbortSignal.timeout(responseDeadlineMs);
+
       try {
         const res = await axios.request<T>({
           method,
           url: apiUrl(route),
           params,
           data,
-          signal: isRead ? signal : undefined,
+          signal: isRead && signal ? AbortSignal.any([signal, deadline]) : deadline,
           timeout: requestTimeoutMs,
           headers: {
             "User-Agent": USER_AGENT,
@@ -1267,7 +1277,16 @@ export const createServer = (
 
         // rethrow a plain error, since an axios error carries the request
         // config and the bearer token with it
-        if (!err.response) throw new Error(err.message);
+        if (!err.response) {
+          // a response cut off at the deadline is not retried: one that started
+          // and stalled part way is likely to do so again
+          if (deadline.aborted && !(isRead && signal?.aborted)) {
+            throw new Error(
+              `Infisical did not finish responding within ${responseDeadlineMs / 1000}s`,
+            );
+          }
+          throw new Error(err.message);
+        }
 
         const apiMessage = formatApiMessage(
           (err.response.data as { message?: unknown } | undefined)?.message,
