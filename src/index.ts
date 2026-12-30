@@ -1280,7 +1280,7 @@ export const createServer = (
         if (!err.response) {
           // a response cut off at the deadline is not retried: one that started
           // and stalled part way is likely to do so again
-          if (deadline.aborted && !signal?.aborted) {
+          if (deadline.aborted && !(isRead && signal?.aborted)) {
             throw new Error(
               `Infisical did not finish responding within ${responseDeadlineMs / 1000}s`,
             );

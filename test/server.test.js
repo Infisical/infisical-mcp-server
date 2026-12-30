@@ -1061,6 +1061,28 @@ describe("requests to Infisical", () => {
     assert.equal(logs[0].outcome, "success");
   });
 
+  test("records the deadline when a write the client cancelled never finishes", async (t) => {
+    const { client, logs, secretRequests } = await setup(t, {
+      env: ALL_TOOLS,
+      options: { ...FAST, responseDeadlineMs: 200 },
+      respond: (request) => (isSecretWrite(request) ? TRICKLE : undefined),
+    });
+    const controller = new AbortController();
+
+    const pending = client.callTool(
+      { name: "create-secret", arguments: NEW_SECRET },
+      undefined,
+      { signal: controller.signal },
+    );
+    await waitFor(() => secretRequests().length === 1);
+    controller.abort();
+    await assert.rejects(pending);
+
+    await waitFor(() => logs.length === 1);
+    assert.equal(logs[0].outcome, "error");
+    assert.match(logs[0].error, /did not finish responding within 0.2s/);
+  });
+
   // starts a call, cancels it once its first request reaches the API, and
   // waits for the server to finish with it
   const cancelAfterFirstRequest = async ({ client, logs }, name, args, isRequest, api) => {
